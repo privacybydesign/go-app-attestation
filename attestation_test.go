@@ -328,8 +328,7 @@ func TestAndroidRejectsMalformedChains(t *testing.T) {
 func fakeAppAttest(t *testing.T, v *DeviceVerifier, appID string, clientDataHash []byte, edit func(authData []byte)) []byte {
 	t.Helper()
 	root, rootKey := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "test root"}, IsCA: true, BasicConstraintsValid: true}, nil, nil)
-	v.appleRoots = x509.NewCertPool()
-	v.appleRoots.AddCert(root)
+	v.appleRoots = []*x509.Certificate{root}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -537,5 +536,26 @@ func TestIOSLimitsCertificateCount(t *testing.T) {
 	})
 	require.NoError(t, err)
 	v := newTestVerifier(t, ourConfig(), date("2026-04-21"))
-	require.ErrorContains(t, v.verifyIOS(object, nil), "want at most 2")
+	require.ErrorContains(t, v.verifyIOS(object, nil), "want 1 or 2")
+}
+
+func TestParseKeyDescription(t *testing.T) {
+	parse := func(name string) *KeyDescription {
+		certs, err := parseChain(loadChain(t, name))
+		require.NoError(t, err)
+		kd, err := ParseKeyDescription(certs[0])
+		require.NoError(t, err)
+		return kd
+	}
+
+	kd := parse("device-locked-0x01")
+	require.NotNil(t, kd.Origin)
+	require.Equal(t, 0, *kd.Origin, "generated in secure hardware")
+	require.True(t, kd.RootOfTrust.DeviceLocked)
+	require.NotEmpty(t, kd.RootOfTrust.VerifiedBootKey)
+	require.NotEmpty(t, kd.ApplicationID.Packages)
+
+	require.False(t, parse("pixel3-unlocked").RootOfTrust.DeviceLocked)
+
+	require.Equal(t, 0, parse("pixel1-software").AttestationSecurityLevel)
 }

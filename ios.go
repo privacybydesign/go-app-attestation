@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -37,31 +38,11 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if obj.Fmt != "apple-appattest" {
 		return fmt.Errorf("unexpected attestation format %q", obj.Fmt)
 	}
-	// Apple sends the credential certificate and one intermediate. Each extra
-	// one costs a signature check, before any rate limit.
-	if n := len(obj.AttStmt.X5c); n > 2 {
-		return fmt.Errorf("x5c has %d certificates, want at most 2", n)
-	}
 	certs, err := parseChain(obj.AttStmt.X5c)
 	if err != nil {
 		return err
 	}
-	opts := x509.VerifyOptions{
-		Roots:       v.appleRoots,
-		CurrentTime: v.now(),
-		KeyUsages:   []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	}
-	// Apple's intermediates are signed by the root. Check that before their keys
-	// are used: a huge RSA key from the request costs seconds of CPU.
-	intermediates := x509.NewCertPool()
-	for _, cert := range certs[1:] {
-		if _, err := cert.Verify(opts); err != nil {
-			return fmt.Errorf("intermediate certificate: %w", err)
-		}
-		intermediates.AddCert(cert)
-	}
-	opts.Intermediates = intermediates
-	if _, err := certs[0].Verify(opts); err != nil {
+	if err := VerifyAppleChain(certs, v.appleRoots, v.now()); err != nil {
 		return err
 	}
 
@@ -103,4 +84,33 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 		return errors.New("credential id does not match the certificate key")
 	}
 	return nil
+}
+
+// VerifyAppleChain checks that certs, the x5c of an App Attest object, lead to
+// one of roots.
+func VerifyAppleChain(certs, roots []*x509.Certificate, now time.Time) error {
+	// Apple sends the credential certificate and one intermediate. Each extra
+	// one costs a signature check.
+	if len(certs) == 0 || len(certs) > 2 {
+		return fmt.Errorf("x5c has %d certificates, want 1 or 2", len(certs))
+	}
+	opts := x509.VerifyOptions{
+		Roots:         x509.NewCertPool(),
+		Intermediates: x509.NewCertPool(),
+		CurrentTime:   now,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}
+	for _, root := range roots {
+		opts.Roots.AddCert(root)
+	}
+	// Apple's intermediate is signed by the root. Check that before its key is
+	// used: a huge RSA key from the request costs seconds of CPU.
+	for _, cert := range certs[1:] {
+		if _, err := cert.Verify(opts); err != nil {
+			return fmt.Errorf("intermediate certificate: %w", err)
+		}
+		opts.Intermediates.AddCert(cert)
+	}
+	_, err := certs[0].Verify(opts)
+	return err
 }

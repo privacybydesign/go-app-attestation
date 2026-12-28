@@ -38,6 +38,10 @@ What happens to a request without a valid attestation is up to the service. Old
 app versions send none, and some devices cannot attest. `Verify` parses untrusted
 input, so limit the request size; an ML-DSA chain is about 40 KB, so allow 128 KiB.
 
+A service with its own protocol, such as the wallet provider, can use the parts:
+`VerifyAndroidChain`, `VerifyAppleChain` and `ParseKeyDescription`. The first two
+do not check revocation or what the certificates say.
+
 ## What the app does
 
 1. Get a challenge from the service. It is valid for five minutes, once.
