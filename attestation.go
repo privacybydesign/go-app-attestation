@@ -90,7 +90,7 @@ type DeviceVerifier struct {
 	secret          []byte
 	seen            SeenStore
 	androidRoots    []*x509.Certificate
-	appleRoots      *x509.CertPool
+	appleRoots      []*x509.Certificate
 	androidPackages []string
 	androidDigests  []string // raw SHA-256 bytes, as string for comparison
 	androidBootKeys []string // same
@@ -117,21 +117,16 @@ func newVerifier(cfg Config, seen SeenStore) (*DeviceVerifier, error) {
 	v := &DeviceVerifier{
 		secret:          []byte(cfg.Secret),
 		seen:            seen,
-		appleRoots:      x509.NewCertPool(),
 		androidPackages: cfg.AndroidPackageNames,
 		now:             time.Now,
 	}
-	for block, rest := pem.Decode(googleRootsPEM); block != nil; block, rest = pem.Decode(rest) {
-		root, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("embedded google root: %w", err)
-		}
-		v.androidRoots = append(v.androidRoots, root)
-	}
-	if len(v.androidRoots) == 0 || !v.appleRoots.AppendCertsFromPEM(appleRootPEM) {
-		return nil, errors.New("failed to load embedded attestation roots")
-	}
 	var err error
+	if v.androidRoots, err = parseRoots(googleRootsPEM); err != nil {
+		return nil, fmt.Errorf("embedded google roots: %w", err)
+	}
+	if v.appleRoots, err = parseRoots(appleRootPEM); err != nil {
+		return nil, fmt.Errorf("embedded apple root: %w", err)
+	}
 	if v.androidDigests, err = sha256List("android_signing_cert_sha256", cfg.AndroidSigningCertSha256); err != nil {
 		return nil, err
 	}
@@ -142,6 +137,21 @@ func newVerifier(cfg Config, seen SeenStore) (*DeviceVerifier, error) {
 		v.iosAppIDHashes = append(v.iosAppIDHashes, sha256.Sum256([]byte(appID)))
 	}
 	return v, nil
+}
+
+func parseRoots(data []byte) ([]*x509.Certificate, error) {
+	var roots []*x509.Certificate
+	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
+		root, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, root)
+	}
+	if len(roots) == 0 {
+		return nil, errors.New("no certificates")
+	}
+	return roots, nil
 }
 
 // sha256List decodes hex SHA-256 values from the config, with or without
