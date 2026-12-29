@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -26,6 +27,7 @@ const (
 
 // Values of apple_validation_category_01: how the app was distributed.
 const (
+	categoryNone       = -1 // ours: the attestation has no category
 	categoryTestFlight = 2
 	categoryAppStore   = 4
 )
@@ -92,44 +94,51 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if binary.BigEndian.Uint16(ad[53:]) != 32 || !bytes.Equal(ad[55:87], keyID[:]) {
 		return errors.New("credential id does not match the certificate key")
 	}
+	category, err := validationCategory(ad[87:])
+	// Shows how many phones leave the category out, and so whether we can require it.
+	slog.Info("ios app attestation", "event", "ios_attestation_category", "category", category, "error", err)
 	if v.allowDebug {
 		return nil
 	}
-	return checkDistribution(ad[87:])
+	if err != nil {
+		return err
+	}
+	// A development build can use the production environment, so the aaguid does
+	// not rule those out.
+	if category != categoryNone && category != categoryTestFlight && category != categoryAppStore {
+		return fmt.Errorf("not a TestFlight or App Store build (validation category %d)", category)
+	}
+	return nil
 }
 
-// checkDistribution refuses builds that did not come from TestFlight or the App
-// Store. A development build can use the production environment, so the aaguid
-// does not rule those out. rest is what follows the credential id: the public
-// key and, optionally, the extensions. Apple does not set the extension flag.
-func checkDistribution(rest []byte) error {
+// validationCategory reads how the app was distributed, or categoryNone when the
+// phone does not say. rest is what follows the credential id: the public key
+// and, optionally, the extensions. Apple does not set the extension flag.
+func validationCategory(rest []byte) (int64, error) {
 	if len(rest) == 0 {
-		return nil
+		return categoryNone, nil
 	}
 	var key cbor.RawMessage
 	rest, err := cbor.UnmarshalFirst(rest, &key)
 	if err != nil {
-		return fmt.Errorf("credential public key: %w", err)
+		return categoryNone, fmt.Errorf("credential public key: %w", err)
 	}
 	if len(rest) == 0 {
-		return nil // sent without extensions, presumably by an older iOS
+		return categoryNone, nil // sent without extensions, presumably by an older iOS
 	}
 	var ext struct {
 		Category []byte `cbor:"apple_validation_category_01"` // little-endian uint32
 	}
 	if err := cbor.Unmarshal(rest, &ext); err != nil {
-		return fmt.Errorf("authenticator extensions: %w", err)
+		return categoryNone, fmt.Errorf("authenticator extensions: %w", err)
 	}
 	if ext.Category == nil {
-		return nil
+		return categoryNone, nil
 	}
 	if len(ext.Category) != 4 {
-		return errors.New("validation category is not 4 bytes")
+		return categoryNone, errors.New("validation category is not 4 bytes")
 	}
-	if c := binary.LittleEndian.Uint32(ext.Category); c != categoryTestFlight && c != categoryAppStore {
-		return fmt.Errorf("not a TestFlight or App Store build (validation category %d)", c)
-	}
-	return nil
+	return int64(binary.LittleEndian.Uint32(ext.Category)), nil
 }
 
 // VerifyAppleChain checks that certs, the x5c of an App Attest object, lead to

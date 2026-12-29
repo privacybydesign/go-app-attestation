@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -453,6 +454,29 @@ func TestIOSDistribution(t *testing.T) {
 				require.ErrorContains(t, verify(false), tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestIOSLogsCategory(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	rest, err := cbor.Marshal(map[int]int{1: 2})
+	require.NoError(t, err)
+	ext, err := cbor.Marshal(map[string]any{"apple_validation_category_01": []byte{3, 0, 0, 0}})
+	require.NoError(t, err)
+	for _, allow := range []bool{true, false} {
+		v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}, AllowDebugAttestation: allow}, time.Now())
+		logs.Reset()
+		require.NoError(t, v.verifyIOS(fakeAppAttest(t, v, appID, hash, func([]byte) {}, rest...), hash))
+		require.Contains(t, logs.String(), "category=-1")
+		logs.Reset()
+		_ = v.verifyIOS(fakeAppAttest(t, v, appID, hash, func([]byte) {}, slices.Concat(rest, ext)...), hash)
+		require.Contains(t, logs.String(), "category=3")
 	}
 }
 

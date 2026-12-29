@@ -71,6 +71,9 @@ TestFlight or the App Store (`apple_validation_category_01`). An attestation
 without that category is judged on the environment alone.
 `allow_debug_attestation` lifts both iOS rules.
 
+An iOS attestation that passes the other checks logs `event=ios_attestation_category` with the category, or
+`-1` when the phone sent none.
+
 A verified OS is the device maker's own, or another OS whose verified boot key
 is listed in `android_verified_boot_keys`: the device then reports a locked
 bootloader with boot state "self-signed" and that key. Without an entry such
