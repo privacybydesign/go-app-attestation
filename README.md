@@ -66,8 +66,10 @@ do not check revocation or what the certificates say.
 
 On Android the key must be in secure hardware, the bootloader locked and the OS
 verified, and no certificate in the chain may be on Google's revocation list. On
-iOS only the production App Attest environment is accepted, unless
-`allow_debug_attestation` is on.
+iOS only the production App Attest environment is accepted, and only builds from
+TestFlight or the App Store (`apple_validation_category_01`). An attestation
+without that category is judged on the environment alone.
+`allow_debug_attestation` lifts both iOS rules.
 
 A verified OS is the device maker's own, or another OS whose verified boot key
 is listed in `android_verified_boot_keys`: the device then reports a locked
@@ -97,8 +99,9 @@ build as the real app.
 - Android: a build signed with one of `android_debug_signing_certs` is accepted.
   The names only tell people whose certificate it is. While
   `allow_debug_attestation` is off, these certificates are ignored.
-- iOS: a debug build, which gets a development App Attest key, is accepted. It
-  must still be signed by the team in `ios_app_ids`.
+- iOS: a build with a development App Attest key, or one that did not come from
+  TestFlight or the App Store, is accepted. It must still be signed by the team
+  in `ios_app_ids`.
 
 The package name and app id of the build must be listed as usual, and all other
 checks stay the same. An emulator never passes.

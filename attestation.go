@@ -54,7 +54,8 @@ type Config struct {
 	IOSAppIDs []string `json:"ios_app_ids"`
 	// AllowDebugAttestation also accepts local builds: Android builds signed
 	// with one of AndroidDebugSigningCerts, and iOS builds with a development
-	// App Attest key. Never set it in production.
+	// App Attest key or not from TestFlight or the App Store. Never set it in
+	// production.
 	AllowDebugAttestation bool `json:"allow_debug_attestation"`
 	// AndroidDebugSigningCerts maps a name, such as the developer's, to the
 	// hex SHA-256 of their debug certificate.

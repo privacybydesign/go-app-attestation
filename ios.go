@@ -24,6 +24,12 @@ const (
 	appAttestDevelopmentAAGUID = "appattestdevelop"
 )
 
+// Values of apple_validation_category_01: how the app was distributed.
+const (
+	categoryTestFlight = 2
+	categoryAppStore   = 4
+)
+
 // verifyIOS follows Apple's steps for a new key, minus storing it: every
 // request attests a fresh key, so there are no later assertions to check.
 // https://developer.apple.com/documentation/devicecheck/validating-apps-that-connect-to-your-server
@@ -85,6 +91,43 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	keyID := sha256.Sum256(point)
 	if binary.BigEndian.Uint16(ad[53:]) != 32 || !bytes.Equal(ad[55:87], keyID[:]) {
 		return errors.New("credential id does not match the certificate key")
+	}
+	if v.allowDebug {
+		return nil
+	}
+	return checkDistribution(ad[87:])
+}
+
+// checkDistribution refuses builds that did not come from TestFlight or the App
+// Store. A development build can use the production environment, so the aaguid
+// does not rule those out. rest is what follows the credential id: the public
+// key and, optionally, the extensions. Apple does not set the extension flag.
+func checkDistribution(rest []byte) error {
+	if len(rest) == 0 {
+		return nil
+	}
+	var key cbor.RawMessage
+	rest, err := cbor.UnmarshalFirst(rest, &key)
+	if err != nil {
+		return fmt.Errorf("credential public key: %w", err)
+	}
+	if len(rest) == 0 {
+		return nil // sent without extensions, presumably by an older iOS
+	}
+	var ext struct {
+		Category []byte `cbor:"apple_validation_category_01"` // little-endian uint32
+	}
+	if err := cbor.Unmarshal(rest, &ext); err != nil {
+		return fmt.Errorf("authenticator extensions: %w", err)
+	}
+	if ext.Category == nil {
+		return nil
+	}
+	if len(ext.Category) != 4 {
+		return errors.New("validation category is not 4 bytes")
+	}
+	if c := binary.LittleEndian.Uint32(ext.Category); c != categoryTestFlight && c != categoryAppStore {
+		return fmt.Errorf("not a TestFlight or App Store build (validation category %d)", c)
 	}
 	return nil
 }
