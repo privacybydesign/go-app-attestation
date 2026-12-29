@@ -397,6 +397,29 @@ func TestIOSAuthenticatorDataChecks(t *testing.T) {
 	require.Equal(t, "ios", platform)
 }
 
+func TestIOSDevelopmentKeyNeedsAllowDebug(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	attest := func(allow bool, signedFor, aaguid string) error {
+		v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}, AllowDebugAttestation: allow}, time.Now())
+		return v.verifyIOS(fakeAppAttest(t, v, signedFor, hash, func(ad []byte) { copy(ad[37:], aaguid) }), hash)
+	}
+	require.NoError(t, attest(true, appID, appAttestDevelopmentAAGUID))
+	require.NoError(t, attest(true, appID, appAttestAAGUID))
+	require.ErrorContains(t, attest(false, appID, appAttestDevelopmentAAGUID), "not a production App Attest key")
+	require.ErrorContains(t, attest(true, appID, "somethingelse123"), "not a production App Attest key")
+	require.ErrorContains(t, attest(true, "OTHERTEAM1.app.example", appAttestDevelopmentAAGUID), "app id is not ours")
+}
+
+func TestAndroidDebugCertsNeedAllowDebug(t *testing.T) {
+	certs := map[string]string{"alice": googleDigest}
+	raw, err := hex.DecodeString(strings.ReplaceAll(googleDigest, ":", ""))
+	require.NoError(t, err)
+
+	require.Contains(t, newTestVerifier(t, Config{AndroidDebugSigningCerts: certs, AllowDebugAttestation: true}, time.Now()).androidDigests, string(raw))
+	require.Empty(t, newTestVerifier(t, Config{AndroidDebugSigningCerts: certs}, time.Now()).androidDigests)
+}
+
 func TestIOSAppleSample(t *testing.T) {
 	encoded, err := os.ReadFile("testdata/apple-attestation.b64")
 	require.NoError(t, err)
@@ -461,6 +484,8 @@ func TestNewVerifierValidatesConfig(t *testing.T) {
 	require.ErrorContains(t, err, "secret")
 	_, err = newVerifier(Config{Secret: "s", AndroidSigningCertSha256: []string{"not hex"}}, nil)
 	require.ErrorContains(t, err, "android_signing_cert_sha256")
+	_, err = newVerifier(Config{Secret: "s", AndroidDebugSigningCerts: map[string]string{"alice": "not hex"}}, nil)
+	require.ErrorContains(t, err, "android_debug_signing_certs.alice")
 	_, err = newVerifier(Config{Secret: "s", AndroidVerifiedBootKeys: []string{"abcd"}}, nil)
 	require.ErrorContains(t, err, "android_verified_boot_keys")
 }

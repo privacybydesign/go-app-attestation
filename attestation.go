@@ -52,6 +52,13 @@ type Config struct {
 	AndroidVerifiedBootKeys []string `json:"android_verified_boot_keys"`
 	// IOSAppIDs are "<team id>.<bundle id>".
 	IOSAppIDs []string `json:"ios_app_ids"`
+	// AllowDebugAttestation also accepts local builds: Android builds signed
+	// with one of AndroidDebugSigningCerts, and iOS builds with a development
+	// App Attest key. Never set it in production.
+	AllowDebugAttestation bool `json:"allow_debug_attestation"`
+	// AndroidDebugSigningCerts maps a name, such as the developer's, to the
+	// hex SHA-256 of their debug certificate.
+	AndroidDebugSigningCerts map[string]string `json:"android_debug_signing_certs"`
 }
 
 // Attestation is the "attestation" field of a request. Byte
@@ -95,6 +102,7 @@ type DeviceVerifier struct {
 	androidDigests  []string // raw SHA-256 bytes, as string for comparison
 	androidBootKeys []string // same
 	iosAppIDHashes  [][32]byte
+	allowDebug      bool
 	revoked         revocations
 	now             func() time.Time
 }
@@ -118,6 +126,7 @@ func newVerifier(cfg Config, seen SeenStore) (*DeviceVerifier, error) {
 		secret:          []byte(cfg.Secret),
 		seen:            seen,
 		androidPackages: cfg.AndroidPackageNames,
+		allowDebug:      cfg.AllowDebugAttestation,
 		now:             time.Now,
 	}
 	var err error
@@ -129,6 +138,15 @@ func newVerifier(cfg Config, seen SeenStore) (*DeviceVerifier, error) {
 	}
 	if v.androidDigests, err = sha256List("android_signing_cert_sha256", cfg.AndroidSigningCertSha256); err != nil {
 		return nil, err
+	}
+	for name, cert := range cfg.AndroidDebugSigningCerts {
+		digest, err := sha256List("android_debug_signing_certs."+name, []string{cert})
+		if err != nil {
+			return nil, err
+		}
+		if cfg.AllowDebugAttestation {
+			v.androidDigests = append(v.androidDigests, digest...)
+		}
 	}
 	if v.androidBootKeys, err = sha256List("android_verified_boot_keys", cfg.AndroidVerifiedBootKeys); err != nil {
 		return nil, err

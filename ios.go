@@ -17,9 +17,12 @@ import (
 
 var oidAppAttestNonce = asn1.ObjectIdentifier{1, 2, 840, 113635, 100, 8, 2}
 
-// Production App Attest environment. Development keys ("appattestdevelop")
-// are refused: debug builds must set the appattest-environment entitlement.
-const appAttestAAGUID = "appattest\x00\x00\x00\x00\x00\x00\x00"
+// The App Attest environments. Debug builds get a development key, which is
+// only accepted with Config.AllowDebugAttestation.
+const (
+	appAttestAAGUID            = "appattest\x00\x00\x00\x00\x00\x00\x00"
+	appAttestDevelopmentAAGUID = "appattestdevelop"
+)
 
 // verifyIOS follows Apple's steps for a new key, minus storing it: every
 // request attests a fresh key, so there are no later assertions to check.
@@ -68,7 +71,7 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if binary.BigEndian.Uint32(ad[33:]) != 0 {
 		return errors.New("key has been used before")
 	}
-	if string(ad[37:53]) != appAttestAAGUID {
+	if aaguid := string(ad[37:53]); aaguid != appAttestAAGUID && (!v.allowDebug || aaguid != appAttestDevelopmentAAGUID) {
 		return errors.New("not a production App Attest key")
 	}
 	pub, ok := certs[0].PublicKey.(*ecdsa.PublicKey)
