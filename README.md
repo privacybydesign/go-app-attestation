@@ -66,7 +66,13 @@ do not check revocation or what the certificates say.
 
 On Android the key must be in secure hardware, the bootloader locked and the OS
 verified, and no certificate in the chain may be on Google's revocation list. On
-iOS only the production App Attest environment is accepted.
+iOS only the production App Attest environment is accepted, and only builds from
+TestFlight or the App Store (`apple_validation_category_01`). An attestation
+without that category is judged on the environment alone.
+`allow_debug_attestation` lifts both iOS rules.
+
+An iOS attestation that passes the other checks logs `event=ios_attestation_category` with the category, or
+`-1` when the phone sent none.
 
 A verified OS is the device maker's own, or another OS whose verified boot key
 is listed in `android_verified_boot_keys`: the device then reports a locked
@@ -82,11 +88,23 @@ the new key when it starts supporting a device:
 
 ## Debug builds
 
-Add the certificate of a debug build to staging only, never to production:
-whoever holds that key can pass off their own build as the real app. An emulator
-never passes.
+Set `allow_debug_attestation` to accept local builds. Use it on staging only and
+leave it off in production: whoever holds a debug key can pass off their own
+build as the real app.
 
-On iOS a debug build gets a development App Attest key, which the check
-refuses. Set the entitlement
-`com.apple.developer.devicecheck.appattest-environment` to `production` in your
-local `Runner.entitlements`, and list the alpha app id in `ios_app_ids`.
+```json
+"allow_debug_attestation": true,
+"android_debug_signing_certs": {
+    "alice": "<hex SHA-256 of Alice's debug certificate>"
+}
+```
+
+- Android: a build signed with one of `android_debug_signing_certs` is accepted.
+  The names only tell people whose certificate it is. While
+  `allow_debug_attestation` is off, these certificates are ignored.
+- iOS: a build with a development App Attest key, or one that did not come from
+  TestFlight or the App Store, is accepted. It must still be signed by the team
+  in `ios_app_ids`.
+
+The package name and app id of the build must be listed as usual, and all other
+checks stay the same. An emulator never passes.

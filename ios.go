@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -17,9 +18,19 @@ import (
 
 var oidAppAttestNonce = asn1.ObjectIdentifier{1, 2, 840, 113635, 100, 8, 2}
 
-// Production App Attest environment. Development keys ("appattestdevelop")
-// are refused: debug builds must set the appattest-environment entitlement.
-const appAttestAAGUID = "appattest\x00\x00\x00\x00\x00\x00\x00"
+// The App Attest environments. Debug builds get a development key, which is
+// only accepted with Config.AllowDebugAttestation.
+const (
+	appAttestAAGUID            = "appattest\x00\x00\x00\x00\x00\x00\x00"
+	appAttestDevelopmentAAGUID = "appattestdevelop"
+)
+
+// Values of apple_validation_category_01: how the app was distributed.
+const (
+	categoryNone       = -1 // ours: the attestation has no category
+	categoryTestFlight = 2
+	categoryAppStore   = 4
+)
 
 // verifyIOS follows Apple's steps for a new key, minus storing it: every
 // request attests a fresh key, so there are no later assertions to check.
@@ -68,7 +79,7 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if binary.BigEndian.Uint32(ad[33:]) != 0 {
 		return errors.New("key has been used before")
 	}
-	if string(ad[37:53]) != appAttestAAGUID {
+	if aaguid := string(ad[37:53]); aaguid != appAttestAAGUID && (!v.allowDebug || aaguid != appAttestDevelopmentAAGUID) {
 		return errors.New("not a production App Attest key")
 	}
 	pub, ok := certs[0].PublicKey.(*ecdsa.PublicKey)
@@ -83,7 +94,51 @@ func (v *DeviceVerifier) verifyIOS(attestation, clientDataHash []byte) error {
 	if binary.BigEndian.Uint16(ad[53:]) != 32 || !bytes.Equal(ad[55:87], keyID[:]) {
 		return errors.New("credential id does not match the certificate key")
 	}
+	category, err := validationCategory(ad[87:])
+	// Shows how many phones leave the category out, and so whether we can require it.
+	slog.Info("ios app attestation", "event", "ios_attestation_category", "category", category, "error", err)
+	if v.allowDebug {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A development build can use the production environment, so the aaguid does
+	// not rule those out.
+	if category != categoryNone && category != categoryTestFlight && category != categoryAppStore {
+		return fmt.Errorf("not a TestFlight or App Store build (validation category %d)", category)
+	}
 	return nil
+}
+
+// validationCategory reads how the app was distributed, or categoryNone when the
+// phone does not say. rest is what follows the credential id: the public key
+// and, optionally, the extensions. Apple does not set the extension flag.
+func validationCategory(rest []byte) (int64, error) {
+	if len(rest) == 0 {
+		return categoryNone, nil
+	}
+	var key cbor.RawMessage
+	rest, err := cbor.UnmarshalFirst(rest, &key)
+	if err != nil {
+		return categoryNone, fmt.Errorf("credential public key: %w", err)
+	}
+	if len(rest) == 0 {
+		return categoryNone, nil // sent without extensions, presumably by an older iOS
+	}
+	var ext struct {
+		Category []byte `cbor:"apple_validation_category_01"` // little-endian uint32
+	}
+	if err := cbor.Unmarshal(rest, &ext); err != nil {
+		return categoryNone, fmt.Errorf("authenticator extensions: %w", err)
+	}
+	if ext.Category == nil {
+		return categoryNone, nil
+	}
+	if len(ext.Category) != 4 {
+		return categoryNone, errors.New("validation category is not 4 bytes")
+	}
+	return int64(binary.LittleEndian.Uint32(ext.Category)), nil
 }
 
 // VerifyAppleChain checks that certs, the x5c of an App Attest object, lead to

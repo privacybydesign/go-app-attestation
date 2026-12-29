@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -324,8 +325,8 @@ func TestAndroidRejectsMalformedChains(t *testing.T) {
 
 // fakeAppAttest builds an attestation object the way App Attest does, under a
 // test root, so tests can change what a real one never lets you change. edit
-// gets the authenticator data before it is signed for.
-func fakeAppAttest(t *testing.T, v *DeviceVerifier, appID string, clientDataHash []byte, edit func(authData []byte)) []byte {
+// gets the authenticator data before it is signed for; rest is appended to it.
+func fakeAppAttest(t *testing.T, v *DeviceVerifier, appID string, clientDataHash []byte, edit func(authData []byte), rest ...byte) []byte {
 	t.Helper()
 	root, rootKey := issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: "test root"}, IsCA: true, BasicConstraintsValid: true}, nil, nil)
 	v.appleRoots = []*x509.Certificate{root}
@@ -338,7 +339,7 @@ func fakeAppAttest(t *testing.T, v *DeviceVerifier, appID string, clientDataHash
 	appHash := sha256.Sum256([]byte(appID))
 
 	// rpIdHash | flags | counter | aaguid | credIdLen | credId
-	authData := slices.Concat(appHash[:], []byte{0x40}, make([]byte, 4), []byte(appAttestAAGUID), []byte{0, 32}, keyID[:])
+	authData := slices.Concat(appHash[:], []byte{0x40}, make([]byte, 4), []byte(appAttestAAGUID), []byte{0, 32}, keyID[:], rest)
 	edit(authData)
 
 	nonce := sha256.Sum256(slices.Concat(authData, clientDataHash))
@@ -397,6 +398,97 @@ func TestIOSAuthenticatorDataChecks(t *testing.T) {
 	require.Equal(t, "ios", platform)
 }
 
+func TestIOSDevelopmentKeyNeedsAllowDebug(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	attest := func(allow bool, signedFor, aaguid string) error {
+		v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}, AllowDebugAttestation: allow}, time.Now())
+		return v.verifyIOS(fakeAppAttest(t, v, signedFor, hash, func(ad []byte) { copy(ad[37:], aaguid) }), hash)
+	}
+	require.NoError(t, attest(true, appID, appAttestDevelopmentAAGUID))
+	require.NoError(t, attest(true, appID, appAttestAAGUID))
+	require.ErrorContains(t, attest(false, appID, appAttestDevelopmentAAGUID), "not a production App Attest key")
+	require.ErrorContains(t, attest(true, appID, "somethingelse123"), "not a production App Attest key")
+	require.ErrorContains(t, attest(true, "OTHERTEAM1.app.example", appAttestDevelopmentAAGUID), "app id is not ours")
+}
+
+func TestIOSDistribution(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	coseKey, err := cbor.Marshal(map[int]int{1: 2})
+	require.NoError(t, err)
+	category := func(value any) []byte {
+		ext, err := cbor.Marshal(map[string]any{"apple_bundle_version_01": "1", "apple_validation_category_01": value})
+		require.NoError(t, err)
+		return slices.Concat(coseKey, ext)
+	}
+	other, err := cbor.Marshal(map[string]any{"apple_bundle_version_01": "1"})
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		rest    []byte
+		wantErr string
+	}{
+		{"TestFlight", category([]byte{2, 0, 0, 0}), ""},
+		{"App Store", category([]byte{4, 0, 0, 0}), ""},
+		{"no extensions", coseKey, ""},
+		{"no category", slices.Concat(coseKey, other), ""},
+		{"development signed", category([]byte{3, 0, 0, 0}), "validation category 3"},
+		{"ad hoc or enterprise", category([]byte{5, 0, 0, 0}), "validation category 5"},
+		{"big-endian", category([]byte{0, 0, 0, 4}), "not a TestFlight or App Store build"},
+		{"wrong length", category([]byte{4}), "not 4 bytes"},
+		{"wrong type", category("4"), "extensions"},
+		{"junk", slices.Concat(coseKey, []byte{0xff}), "extensions"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			verify := func(allow bool) error {
+				v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}, AllowDebugAttestation: allow}, time.Now())
+				return v.verifyIOS(fakeAppAttest(t, v, appID, hash, func([]byte) {}, tt.rest...), hash)
+			}
+			require.NoError(t, verify(true))
+			if tt.wantErr == "" {
+				require.NoError(t, verify(false))
+			} else {
+				require.ErrorContains(t, verify(false), tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestIOSLogsCategory(t *testing.T) {
+	const appID = "TEAMID1234.app.example"
+	hash := []byte("client data hash")
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	rest, err := cbor.Marshal(map[int]int{1: 2})
+	require.NoError(t, err)
+	ext, err := cbor.Marshal(map[string]any{"apple_validation_category_01": []byte{3, 0, 0, 0}})
+	require.NoError(t, err)
+	for _, allow := range []bool{true, false} {
+		v := newTestVerifier(t, Config{IOSAppIDs: []string{appID}, AllowDebugAttestation: allow}, time.Now())
+		logs.Reset()
+		require.NoError(t, v.verifyIOS(fakeAppAttest(t, v, appID, hash, func([]byte) {}, rest...), hash))
+		require.Contains(t, logs.String(), "category=-1")
+		logs.Reset()
+		_ = v.verifyIOS(fakeAppAttest(t, v, appID, hash, func([]byte) {}, slices.Concat(rest, ext)...), hash)
+		require.Contains(t, logs.String(), "category=3")
+	}
+}
+
+func TestAndroidDebugCertsNeedAllowDebug(t *testing.T) {
+	certs := map[string]string{"alice": googleDigest}
+	raw, err := hex.DecodeString(strings.ReplaceAll(googleDigest, ":", ""))
+	require.NoError(t, err)
+
+	require.Contains(t, newTestVerifier(t, Config{AndroidDebugSigningCerts: certs, AllowDebugAttestation: true}, time.Now()).androidDigests, string(raw))
+	require.Empty(t, newTestVerifier(t, Config{AndroidDebugSigningCerts: certs}, time.Now()).androidDigests)
+}
+
 func TestIOSAppleSample(t *testing.T) {
 	encoded, err := os.ReadFile("testdata/apple-attestation.b64")
 	require.NoError(t, err)
@@ -404,11 +496,13 @@ func TestIOSAppleSample(t *testing.T) {
 	require.NoError(t, err)
 
 	// values from Apple's guide; the sample certificate was valid for three days
-	cfg := Config{IOSAppIDs: []string{"1234567890.com.example.myapp"}}
+	// and carries category 1, an operating system executable
+	cfg := Config{IOSAppIDs: []string{"1234567890.com.example.myapp"}, AllowDebugAttestation: true}
 	clientData := []byte("example_server_challenge")
 	valid := date("2026-04-21")
 
 	require.NoError(t, newTestVerifier(t, cfg, valid).verifyIOS(attestation, clientData))
+	require.ErrorContains(t, newTestVerifier(t, Config{IOSAppIDs: cfg.IOSAppIDs}, valid).verifyIOS(attestation, clientData), "validation category 1")
 	require.ErrorContains(t, newTestVerifier(t, cfg, valid).verifyIOS(attestation, []byte("other")), "does not match")
 	require.ErrorContains(t, newTestVerifier(t, Config{IOSAppIDs: []string{"1234567890.com.example.other"}}, valid).verifyIOS(attestation, clientData), "app id is not ours")
 	require.ErrorContains(t, newTestVerifier(t, cfg, date("2026-12-21")).verifyIOS(attestation, clientData), "expired")
@@ -461,6 +555,8 @@ func TestNewVerifierValidatesConfig(t *testing.T) {
 	require.ErrorContains(t, err, "secret")
 	_, err = newVerifier(Config{Secret: "s", AndroidSigningCertSha256: []string{"not hex"}}, nil)
 	require.ErrorContains(t, err, "android_signing_cert_sha256")
+	_, err = newVerifier(Config{Secret: "s", AndroidDebugSigningCerts: map[string]string{"alice": "not hex"}}, nil)
+	require.ErrorContains(t, err, "android_debug_signing_certs.alice")
 	_, err = newVerifier(Config{Secret: "s", AndroidVerifiedBootKeys: []string{"abcd"}}, nil)
 	require.ErrorContains(t, err, "android_verified_boot_keys")
 }
